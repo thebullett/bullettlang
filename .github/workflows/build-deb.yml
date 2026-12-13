@@ -1,0 +1,77 @@
+name: Build bullettlang .deb
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract bullettlang-src.tar.gz
+        run: |
+          if [ ! -f bullettlang-src.tar.gz ]; then
+            echo "Error: bullettlang-src.tar.gz not found in repository root." >&2
+            exit 1
+          fi
+          rm -rf src-build
+          mkdir -p src-build
+          tar -xzf bullettlang-src.tar.gz -C src-build
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          cd src-build
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build Linux ARM64 binary with @yao-pkg/pkg
+        run: |
+          cd src-build
+          npx @yao-pkg/pkg bin/bullettlang.js --targets node22-linux-arm64 --output bullettlang-bin
+
+      - name: Package into .deb
+        run: |
+          PKG_DIR="$PWD/pkg-deb"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/usr/local/bin" "$PKG_DIR/usr/local/lib/bullettlang"
+
+          cp -r src-build/. "$PKG_DIR/usr/local/lib/bullettlang/"
+          rm -rf "$PKG_DIR/usr/local/lib/bullettlang/node_modules" "$PKG_DIR/usr/local/lib/bullettlang/.git"
+          chmod 0755 "$PKG_DIR/usr/local/lib/bullettlang/bullettlang-bin"
+
+          cat <<'EOF' > "$PKG_DIR/usr/local/bin/bullettlang"
+          #!/usr/bin/env bash
+          exec /usr/local/lib/bullettlang/bullettlang-bin "$@"
+          EOF
+          chmod 0755 "$PKG_DIR/usr/local/bin/bullettlang"
+
+          cat <<'EOF' > "$PKG_DIR/DEBIAN/control"
+          Package: bullettlang
+          Version: 0.1.0
+          Section: utils
+          Priority: optional
+          Architecture: arm64
+          Maintainer: Payton Bullett <developers@bullettsocial.space>
+          Description: bullettlang CLI packaged as a standalone binary
+          EOF
+
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "$PWD/bullettlang_0.1.0_arm64.deb"
+          ls -lh "$PWD/bullettlang_0.1.0_arm64.deb"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bullettlang-deb-arm64
+          path: bullettlang_0.1.0_arm64.deb
