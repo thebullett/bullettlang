@@ -1,0 +1,86 @@
+name: Build Bullettlang Standalone Binary
+
+on:
+  push:
+    paths:
+      - 'bullettlang-release.zip'
+      - '.github/workflows/build-binary.yml'
+  workflow_dispatch:
+
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Extract bullettlang-release.zip
+        run: |
+          if [ ! -f "bullettlang-release.zip" ]; then
+            echo "ERROR: bullettlang-release.zip not found in repo root!"
+            exit 1
+          fi
+          rm -rf work && mkdir -p work
+          unzip -q bullettlang-release.zip -d work
+          PKG_JSON=$(find work -maxdepth 4 -name "package.json" | head -n 1)
+          if [ -z "$PKG_JSON" ]; then
+            echo "ERROR: Could not find package.json inside zip!"
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_JSON")
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+          echo "Found project at: $PROJ_DIR"
+
+      - name: Refresh embedded prefabs & compile single binary
+        run: |
+          cd "$PROJ_DIR"
+          if [ -f "scripts/embed-prefabs.js" ]; then
+            bun run scripts/embed-prefabs.js || node scripts/embed-prefabs.js
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/release-out"
+          bun build --compile bin/bullettlang.js --outfile "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
+          chmod +x "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
+          ls -lh "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
+
+      - name: Empty-Folder Proof Test (Zero prefabs, Zero lib, Zero node)
+        run: |
+          mkdir -p /tmp/naked-test
+          cp "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64" /tmp/naked-test/bullettlang
+          TEST_FILE=$(find "$PROJ_DIR/demo" -name "test-all-32.bullang" -o -name "test-logic.bullang" | head -n 1)
+          cp "$TEST_FILE" /tmp/naked-test/test.bullang
+          cd /tmp/naked-test
+          ./bullettlang --version
+          ./bullettlang check test.bullang
+          ./bullettlang build test.bullang --out ./site-out
+          ls -la ./site-out
+
+      - name: Build zero-dependency offline .deb package
+        run: |
+          mkdir -p deb-pkg/DEBIAN deb-pkg/usr/local/bin
+          cp "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64" deb-pkg/usr/local/bin/bullettlang
+          chmod 0755 deb-pkg/usr/local/bin/bullettlang
+          printf '%s\n' \
+            'Package: bullettlang' \
+            'Version: 1.0.0' \
+            'Section: devel' \
+            'Priority: optional' \
+            'Architecture: amd64' \
+            'Maintainer: Bullettlang Creator' \
+            'Description: Standalone zero-dependency Bullettlang compiler and native app server' \
+            > deb-pkg/DEBIAN/control
+          dpkg-deb --build deb-pkg "$GITHUB_WORKSPACE/release-out/bullettlang-offline_1.0.0_amd64.deb"
+          ls -lh "$GITHUB_WORKSPACE/release-out/"
+
+      - name: Upload compiled binary & offline .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: bullettlang-standalone-linux-x64
+          path: |
+            release-out/bullettlang-linux-x64
+            release-out/bullettlang-offline_1.0.0_amd64.deb
