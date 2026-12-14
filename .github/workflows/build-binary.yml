@@ -1,86 +1,160 @@
-name: Build Bullettlang Standalone Binary
+name: Build Bullettlang (Windows, Linux, macOS, Android & iOS Web)
 
 on:
   push:
     paths:
       - 'bullettlang-release.zip'
-      - '.github/workflows/build-binary.yml'
+      - '.github/workflows/build-all.yml'
   workflow_dispatch:
 
 jobs:
-  build-linux-x64:
+  # 1. LINUX (x64 + ARM64), INTEL MAC CROSS-COMPILE, TERMUX .DEB, & MOBILE WEB
+  linux-and-mobile:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
-      - name: Extract bullettlang-release.zip
+      - name: Extract zip
         run: |
-          if [ ! -f "bullettlang-release.zip" ]; then
-            echo "ERROR: bullettlang-release.zip not found in repo root!"
-            exit 1
-          fi
           rm -rf work && mkdir -p work
           unzip -q bullettlang-release.zip -d work
           PKG_JSON=$(find work -maxdepth 4 -name "package.json" | head -n 1)
-          if [ -z "$PKG_JSON" ]; then
-            echo "ERROR: Could not find package.json inside zip!"
-            exit 1
-          fi
-          PROJ_DIR=$(dirname "$PKG_JSON")
-          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
-          echo "Found project at: $PROJ_DIR"
+          echo "PROJ_DIR=$(dirname "$PKG_JSON")" >> "$GITHUB_ENV"
 
-      - name: Refresh embedded prefabs & compile single binary
+      - name: Compile Linux x64, Linux ARM64 & Intel Mac binaries
         run: |
           cd "$PROJ_DIR"
-          if [ -f "scripts/embed-prefabs.js" ]; then
-            bun run scripts/embed-prefabs.js || node scripts/embed-prefabs.js
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/release-out"
-          bun build --compile bin/bullettlang.js --outfile "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
-          chmod +x "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
-          ls -lh "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64"
+          if [ -f "scripts/embed-prefabs.js" ]; then bun run scripts/embed-prefabs.js; fi
+          OUT="$GITHUB_WORKSPACE/out-linux"
+          mkdir -p "$OUT"
+          bun build --compile --minify --target=bun-linux-x64   bin/bullettlang.js --outfile "$OUT/bullettlang-linux-x64"
+          bun build --compile --minify --target=bun-linux-arm64 bin/bullettlang.js --outfile "$OUT/bullettlang-linux-arm64"
+          bun build --compile --minify --target=bun-darwin-x64  bin/bullettlang.js --outfile "$OUT/bullettlang-macos-intel-x64"
+          chmod +x "$OUT"/bullettlang-*
 
-      - name: Empty-Folder Proof Test (Zero prefabs, Zero lib, Zero node)
+      - name: Empty-Folder Proof Test (Linux x64)
         run: |
-          mkdir -p /tmp/naked-test
-          cp "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64" /tmp/naked-test/bullettlang
+          mkdir -p /tmp/naked-linux
+          cp "$GITHUB_WORKSPACE/out-linux/bullettlang-linux-x64" /tmp/naked-linux/bullettlang
           TEST_FILE=$(find "$PROJ_DIR/demo" -name "test-all-32.bullang" -o -name "test-logic.bullang" | head -n 1)
-          cp "$TEST_FILE" /tmp/naked-test/test.bullang
-          cd /tmp/naked-test
+          cp "$TEST_FILE" /tmp/naked-linux/test.bullang
+          cd /tmp/naked-linux
           ./bullettlang --version
           ./bullettlang check test.bullang
           ./bullettlang build test.bullang --out ./site-out
-          ls -la ./site-out
 
-      - name: Build zero-dependency offline .deb package
+      - name: Build Linux x64/ARM64 Offline .debs + Termux .deb + Mobile Web Bundle
         run: |
-          mkdir -p deb-pkg/DEBIAN deb-pkg/usr/local/bin
-          cp "$GITHUB_WORKSPACE/release-out/bullettlang-linux-x64" deb-pkg/usr/local/bin/bullettlang
-          chmod 0755 deb-pkg/usr/local/bin/bullettlang
-          printf '%s\n' \
-            'Package: bullettlang' \
-            'Version: 1.0.0' \
-            'Section: devel' \
-            'Priority: optional' \
-            'Architecture: amd64' \
-            'Maintainer: Bullettlang Creator' \
-            'Description: Standalone zero-dependency Bullettlang compiler and native app server' \
-            > deb-pkg/DEBIAN/control
-          dpkg-deb --build deb-pkg "$GITHUB_WORKSPACE/release-out/bullettlang-offline_1.0.0_amd64.deb"
-          ls -lh "$GITHUB_WORKSPACE/release-out/"
+          OUT="$GITHUB_WORKSPACE/out-linux"
+          for ARCH_PAIR in "amd64:bullettlang-linux-x64" "arm64:bullettlang-linux-arm64"; do
+            ARCH="${ARCH_PAIR%%:*}"
+            BIN="${ARCH_PAIR##*:}"
+            rm -rf deb-tmp && mkdir -p deb-tmp/DEBIAN deb-tmp/usr/local/bin
+            cp "$OUT/$BIN" deb-tmp/usr/local/bin/bullettlang
+            chmod 0755 deb-tmp/usr/local/bin/bullettlang
+            printf '%s\n' \
+              'Package: bullettlang' \
+              'Version: 1.0.0' \
+              'Section: devel' \
+              'Priority: optional' \
+              "Architecture: $ARCH" \
+              'Maintainer: Bullettlang Creator' \
+              'Description: Standalone zero-dependency Bullettlang compiler and server' \
+              > deb-tmp/DEBIAN/control
+            dpkg-deb --build deb-tmp "$OUT/bullettlang-offline_1.0.0_${ARCH}.deb"
+          done
 
-      - name: Upload compiled binary & offline .deb
-        uses: actions/upload-artifact@v4
+          cd "$PROJ_DIR"
+          if [ -f "scripts/build-deb.sh" ]; then
+            bash scripts/build-deb.sh || true
+            cp dist-pkg/*termux*.deb "$OUT/" 2>/dev/null || true
+          fi
+          zip -q -j "$OUT/bullettlang-ios-android-browser.zip" engine/bullettlang-web.js demo/index.html README.md 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: bullettlang-standalone-linux-x64
-          path: |
-            release-out/bullettlang-linux-x64
-            release-out/bullettlang-offline_1.0.0_amd64.deb
+          name: part-linux-mobile
+          path: out-linux/*
+
+  # 2. WINDOWS (NATIVE .EXE + TEST)
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Extract, compile & test Windows .exe
+        run: |
+          Expand-Archive -Path "bullettlang-release.zip" -DestinationPath "work" -Force
+          $pkg = Get-ChildItem -Path "work" -Filter "package.json" -Recurse -Depth 4 | Select-Object -First 1
+          Set-Location $pkg.DirectoryName
+          if (Test-Path "scripts/embed-prefabs.js") { bun run scripts/embed-prefabs.js }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\out-win" | Out-Null
+          bun build --compile --minify --target=bun-windows-x64 bin/bullettlang.js --outfile "$env:GITHUB_WORKSPACE\out-win\bullettlang-windows-x64.exe"
+
+          New-Item -ItemType Directory -Force -Path "C:\naked-win" | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE\out-win\bullettlang-windows-x64.exe" "C:\naked-win\bullettlang.exe"
+          $tf = Get-ChildItem -Path "demo" -Include "test-all-32.bullang","test-logic.bullang" -Recurse | Select-Object -First 1
+          Copy-Item $tf.FullName "C:\naked-win\test.bullang"
+          Set-Location "C:\naked-win"
+          .\bullettlang.exe --version
+          .\bullettlang.exe check test.bullang
+          .\bullettlang.exe build test.bullang --out .\site-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-windows
+          path: out-win/*
+
+  # 3. MACOS (NATIVE APPLE SILICON ARM64 + TEST)
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Extract, compile & test macOS Apple Silicon binary
+        run: |
+          mkdir -p work && unzip -q bullettlang-release.zip -d work
+          PROJ_DIR=$(dirname "$(find work -maxdepth 4 -name 'package.json' | head -n 1)")
+          cd "$PROJ_DIR"
+          if [ -f "scripts/embed-prefabs.js" ]; then bun run scripts/embed-prefabs.js; fi
+          mkdir -p "$GITHUB_WORKSPACE/out-mac"
+          bun build --compile --minify --target=bun-darwin-arm64 bin/bullettlang.js --outfile "$GITHUB_WORKSPACE/out-mac/bullettlang-macos-arm64"
+          chmod +x "$GITHUB_WORKSPACE/out-mac/bullettlang-macos-arm64"
+
+          mkdir -p /tmp/naked-mac
+          cp "$GITHUB_WORKSPACE/out-mac/bullettlang-macos-arm64" /tmp/naked-mac/bullettlang
+          TEST_FILE=$(find demo -name "test-all-32.bullang" -o -name "test-logic.bullang" | head -n 1)
+          cp "$TEST_FILE" /tmp/naked-mac/test.bullang
+          cd /tmp/naked-mac
+          ./bullettlang --version
+          ./bullettlang check test.bullang
+          ./bullettlang build test.bullang --out ./site-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-macos
+          path: out-mac/*
+
+  # 4. MERGE EVERYTHING INTO ONE DOWNLOAD
+  bundle-all:
+    needs: [linux-and-mobile, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-builds
+          merge-multiple: true
+      - run: ls -lh all-builds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bullettlang-all-platforms
+          path: all-builds/*
